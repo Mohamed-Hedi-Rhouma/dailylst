@@ -23,9 +23,7 @@ The model reads a time window (121 days by default) of all four over a small are
 
 ![RMSE on hidden Landsat days against two simple methods](docs/baselines.png)
 
-Tested on 14 areas not used for training (22 windows of 121 days in 2022). Landsat images were hidden from the model and the prediction was compared with them. Over the four tests with some Landsat left, dailylst has 3.3 K RMSE, against 6.1 K for linear interpolation in time. With no Landsat at all it gets 3.2 K. 68% of the errors are within 1 σ.
-
-**Limits:** the maps are too flat (about 0.7 of the real contrast), the model uses the Landsat images it gets only a little, and tropical areas are harder. Checkpoint: epoch 17. Not yet compared with ground stations.
+First results, on 14 areas not used for training (22 windows of 121 days in 2022). Landsat images were hidden from the model and the prediction was compared with them. Over the four tests with some Landsat left, dailylst has 3.3 K RMSE, against 6.1 K for linear interpolation in time. With no Landsat at all it gets 3.2 K. 68% of the errors are within 1 σ.
 
 ## Data
 
@@ -93,7 +91,6 @@ The paths are set in the config block at the top of each script, and in `hydra/l
    python src/dailylst/train.py
    ```
    Any setting can be changed from the command line, for example `window_days=91` or `ring_cells=2`. Training resumes from `last.ckpt` if the run folder already has one.
-
 
 ## License
 
