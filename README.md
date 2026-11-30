@@ -1,6 +1,10 @@
 # dailylst
 
-Daily 30 m land surface temperature from Landsat, MODIS, Sentinel-2 and ERA5-Land, with per-pixel uncertainty.
+Daily 30 m land surface temperature from Landsat, MODIS, Sentinel-2 and ERA5-Land, with an uncertainty for each pixel.
+
+![Sentinel-2, hidden Landsat, prediction and uncertainty on one day](docs/hero.png)
+
+*A Landsat date the model did not see (19 May 2022). The prediction keeps the hot and cold areas of the Landsat image and adds the 30 m field pattern from Sentinel-2.*
 
 ## Idea
 
@@ -14,6 +18,14 @@ Each source gives part of the picture:
 | ERA5-Land | weather: air temperature, dew point, wind, sunlight, rain, evaporation | about 9 km |
 
 The model reads a time window (121 days by default) of all four over a small area. Some dates are hidden on purpose, and the model learns to predict the land surface temperature at 30 m on any day of the window, with an uncertainty σ for each pixel.
+
+## Results
+
+![RMSE on hidden Landsat days against two simple methods](docs/baselines.png)
+
+Tested on 14 areas not used for training (22 windows of 121 days in 2022). Landsat images were hidden from the model and the prediction was compared with them. Over the four tests with some Landsat left, dailylst has 3.3 K RMSE, against 6.1 K for linear interpolation in time. With no Landsat at all it gets 3.2 K. 68% of the errors are within 1 σ.
+
+**Limits:** the maps are too flat (about 0.7 of the real contrast), the model uses the Landsat images it gets only a little, and tropical areas are harder. Checkpoint: epoch 17. Not yet compared with ground stations.
 
 ## Data
 
@@ -42,12 +54,13 @@ The model reads a time window (121 days by default) of all four over a small are
 
 ```
 dailylst/
+├── docs/                        # figures of this readme
 ├── hydra/                       # configs (location, data, network, loss, training, callbacks, trainer)
 ├── stats/                       # normalization stats
 └── src/dailylst/
     ├── data/                    # downloads, checks, stats, dataset and datamodule
     ├── model/                   # blocks, encoders, codes, temporal, head, network, loss, training module
-    ├── callbacks/               # figures after each validation
+    ├── callbacks/               # figures after each validation, per-session timer
     ├── check_training.py        # a few training steps: losses, gradients, speed, gpu memory
     └── train.py                 # training entry point
 ```
@@ -80,6 +93,7 @@ The paths are set in the config block at the top of each script, and in `hydra/l
    python src/dailylst/train.py
    ```
    Any setting can be changed from the command line, for example `window_days=91` or `ring_cells=2`. Training resumes from `last.ckpt` if the run folder already has one.
+
 
 ## License
 
