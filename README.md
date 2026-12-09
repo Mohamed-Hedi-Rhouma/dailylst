@@ -2,9 +2,9 @@
 
 Daily 30 m land surface temperature from Landsat, MODIS, Sentinel-2 and ERA5-Land, with an uncertainty for each pixel.
 
-![Sentinel-2, hidden Landsat, prediction and uncertainty on one day](docs/hero.png)
+![Sentinel-2, hidden Landsat and prediction on one day](docs/hero.png)
 
-*A Landsat date the model did not see (19 May 2022). The prediction keeps the hot and cold areas of the Landsat image and adds the 30 m field pattern from Sentinel-2.*
+*A Landsat date the model did not see (12 March 2022). The prediction keeps the hot and cold areas of the Landsat image and adds the 30 m field pattern from Sentinel-2.*
 
 ## Idea
 
@@ -23,7 +23,11 @@ The model reads a time window (121 days by default) of all four over a small are
 
 ![RMSE on hidden Landsat days against two simple methods](docs/baselines.png)
 
-First results, on 14 areas not used for training (22 windows of 121 days in 2022). Landsat images were hidden from the model and the prediction was compared with them. Over the four tests with some Landsat left, dailylst has 3.3 K RMSE, against 6.1 K for linear interpolation in time. With no Landsat at all it gets 3.2 K. 68% of the errors are within 1 σ.
+First results, on 14 areas not used for training (22 windows of 121 days in 2022). Landsat images were hidden from the model and the prediction was compared with them. Over the four tests with some Landsat left, dailylst has 3.2 K RMSE, against 6.1 K for linear interpolation in time. With no Landsat at all it gets 3.0 K.
+
+![Predicted uncertainty against the real error](docs/calibration.png)
+
+Each pixel comes with an uncertainty σ. Compared with Landsat, σ also includes Landsat's own uncertainty (ST_QA), as in the training loss. Grouped by σ, the real error follows the predicted one: 69% of the errors are within 1 σ, close to the 68% expected for an honest Gaussian uncertainty.
 
 ## Data
 
