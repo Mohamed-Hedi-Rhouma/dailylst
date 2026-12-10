@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""Losses: landsat (gaussian nll after the landsat blur), modis daily change, triplet on clouds and cca (lpips) with sentinel."""
+"""Losses: landsat (gaussian nll after the landsat blur), modis daily change, triplet on clouds, cca (lpips) with sentinel,
+and three weak weather rules on the ground minus air temperature: dull days, wet surface, dry-down."""
 
 import json                                      # stats files
 import math                                      # kernel sizes
@@ -63,17 +64,29 @@ class LossValues:
     modis: torch.Tensor
     triplet: torch.Tensor
     cca: torch.Tensor
+    dark: torch.Tensor
+    wet: torch.Tensor
+    dry: torch.Tensor
 
 
 class LstLoss(nn.Module):
-    """Total = landsat + w_modis modis + w_triplet triplet + w_cca cca, all in normalized landsat units."""
+    """Total = landsat + w_modis modis + w_triplet triplet + w_cca cca + weather rules, in normalized landsat units."""
 
     def __init__(
         self,
-        stats_dir: str,                          # landsat_lst.json and modis_lst.json (loc, scale in K)
+        stats_dir: str,                          # landsat_lst, modis_lst, weather_daily, weather_overpass .json
         modis_weight: float = 1.0,
         triplet_weight: float = 1.0,             # tamrf
         cca_weight: float = 0.1,                 # tamrf scale for the thermal band (90 m, with ndvi)
+        dark_weight: float = 0.2,                # dull days: ground not much warmer than the air
+        wet_weight: float = 0.2,                 # after rain: not warmer than dry ground in the same sun
+        dry_weight: float = 0.2,                 # dry spell: the ground does not cool as it dries
+        dark_sun_wm2: float = 200.0,             # sunlight at the overpass below this = dull day
+        dark_margin_k: float = 1.0,              # ground at most this warmer than the air on dull days
+        rain_mm: float = 5.0,                    # a rain day
+        dry_days: int = 8,                       # no rain day in the last dry_days days = dry ground
+        dry_tolerance_k: float = 0.3,            # drop allowed inside a dry spell
+        weather_scale_k: float = 2.0,            # K, normalizes the weather penalties
         margin_px: int = 9,                      # border left out, 270 m (tamrf: 27 px at 10 m)
         landsat_resolution_m: float = 90.0,      # landsat thermal band seen at 90 m with mtf 0.2 (tamrf)
         landsat_mtf: float = 0.2,
@@ -95,6 +108,15 @@ class LstLoss(nn.Module):
         self.landsat_loc, self.landsat_scale = landsat["loc"], landsat["scale"]
         self.modis_loc, self.modis_scale = modis["loc"], modis["scale"]
         self.weights = (modis_weight, triplet_weight, cca_weight)
+        self.weather_weights = (dark_weight, wet_weight, dry_weight)
+        daily = json.loads(Path(stats_dir, "weather_daily.json").read_text())["columns"]
+        overpass = json.loads(Path(stats_dir, "weather_overpass.json").read_text())["columns"]
+        self.rain = (list(daily).index("rain_mm"), daily["rain_mm"]["loc"], daily["rain_mm"]["scale"])      # column, loc, scale
+        self.tair = (list(overpass).index("tair_c"), overpass["tair_c"]["loc"], overpass["tair_c"]["scale"])
+        self.sun = (list(overpass).index("rs_wm2"), overpass["rs_wm2"]["loc"], overpass["rs_wm2"]["scale"])
+        self.dark_sun, self.dark_margin = dark_sun_wm2, dark_margin_k
+        self.rain_mm, self.dry_days, self.dry_tolerance = rain_mm, dry_days, dry_tolerance_k
+        self.weather_scale = weather_scale_k
         self.margin = margin_px
         self.landsat_sigma = mtf_sigma_px(landsat_resolution_m, landsat_mtf)            # 1.7 px
         self.landsat_half = math.ceil(landsat_resolution_m / PIXEL_M)                   # 3 px (tamrf)
@@ -233,6 +255,51 @@ class LstLoss(nn.Module):
         return loss
 
     # -------------------------------------------------------------------------
+    # Weather rules: on dT = patch mean of the prediction - air temperature, one value per day
+    # -------------------------------------------------------------------------
+    def weather_loss(self, pred: Prediction, batch: Batch, q: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Dull days, wet surface and dry-down; each is 0 while the rule holds (weak constraints)."""
+        zero = pred.lst.sum() * 0
+        day, valid = batch.query_day[:, :q], batch.query_valid[:, :q]
+        history = batch.weather_daily.shape[1] - batch.weather_overpass.shape[1]      # days before the window
+        physical = lambda table, column: table[..., column[0]] * column[2] + column[1]   # noqa: E731
+        tair = physical(batch.weather_overpass, self.tair).gather(1, day) + 273.15    # b q, K
+        sun = physical(batch.weather_overpass, self.sun).gather(1, day)               # b q, W/m2
+        rainy = (physical(batch.weather_daily, self.rain) >= self.rain_mm).float()    # b (H + W)
+        row = day + history                                                           # day in the daily table
+        lst = crop(pred.lst, self.margin).mean(dim=(-2, -1)) * self.landsat_scale + self.landsat_loc
+        dt = (lst - tair) / self.weather_scale                                        # b q, in weather_scale_k
+        sunny = valid & (sun >= self.dark_sun)
+        wet = sunny & ((rainy.gather(1, row) + rainy.gather(1, (row - 1).clamp(min=0))) > 0)   # rain that day or the day before
+        recent = sum(rainy.gather(1, (row - k).clamp(min=0)) for k in range(self.dry_days))
+        dry = sunny & (recent == 0)                                                   # no rain day in the last dry_days days
+        spell = torch.cumsum(rainy, dim=1).gather(1, row)                             # same value = same dry spell
+
+        # dull days: the ground is not much warmer than the air
+        dark_days = valid & (sun < self.dark_sun)
+        dark = (F.relu(dt[dark_days] - self.dark_margin / self.weather_scale) ** 2).mean() if dark_days.any() else zero
+
+        # wet surface and dry-down, against the dry ground of the same window at the same sun
+        wet_losses, dry_losses = [], []
+        for b in range(dt.shape[0]):
+            if int(dry[b].sum()) < 3 or float(sun[b][dry[b]].std()) < 20:
+                continue
+            with torch.no_grad(), torch.autocast(dt.device.type, enabled=False):     # the dry line is a reference
+                x = torch.stack([torch.ones_like(sun[b][dry[b]]), sun[b][dry[b]] / 100], dim=1)
+                coef = torch.linalg.lstsq(x, dt[b][dry[b]].detach()[:, None]).solution[:, 0]
+            residual = dt[b] - (coef[0] + coef[1] * sun[b] / 100)                     # above 0 = warmer than dry ground
+            if wet[b].any():
+                wet_losses.append((F.relu(residual[wet[b]]) ** 2).mean())
+            pair = (spell[b][:, None] == spell[b][None, :]) & (day[b][:, None] < day[b][None, :])
+            pair &= sunny[b][:, None] & sunny[b][None, :]
+            if pair.any():
+                drop = residual[:, None] - residual[None, :]                          # earlier minus later
+                dry_losses.append((F.relu(drop[pair] - self.dry_tolerance / self.weather_scale) ** 2).mean())
+        wet_loss = torch.stack(wet_losses).mean() if wet_losses else zero
+        dry_loss = torch.stack(dry_losses).mean() if dry_losses else zero
+        return dark, wet_loss, dry_loss
+
+    # -------------------------------------------------------------------------
     # Total
     # -------------------------------------------------------------------------
     def forward(self, pred: Prediction, batch: Batch) -> LossValues:
@@ -243,6 +310,10 @@ class LstLoss(nn.Module):
         modis = self.modis_loss(pred, batch, q)
         triplet = self.triplet_loss(pred, batch, q)
         cca = self.cca_loss(pred, batch, q)
+        dark, wet, dry = self.weather_loss(pred, batch, q)
         w_modis, w_triplet, w_cca = self.weights
-        total = landsat + w_modis * modis + w_triplet * triplet + w_cca * cca
-        return LossValues(total=total, landsat=landsat, modis=modis, triplet=triplet, cca=cca)
+        w_dark, w_wet, w_dry = self.weather_weights
+        total = (landsat + w_modis * modis + w_triplet * triplet + w_cca * cca
+                 + w_dark * dark + w_wet * wet + w_dry * dry)
+        return LossValues(total=total, landsat=landsat, modis=modis, triplet=triplet, cca=cca,
+                          dark=dark, wet=wet, dry=dry)

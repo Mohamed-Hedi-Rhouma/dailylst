@@ -123,11 +123,13 @@ class LstModule(pl.LightningModule):
         self.log("summary/gpu_peak_gb", memory, batch_size=1)
         get = lambda name: mean.get(name, float("nan"))                     # noqa: E731
         logger.info(
-            "step %d epoch %d | loss %.4f (landsat %.4f modis %.4f triplet %.4f cca %.4f) | "
+            "step %d epoch %d | loss %.4f (landsat %.4f modis %.4f triplet %.4f cca %.4f "
+            "dark %.4f wet %.4f dry %.4f) | "
             "hidden landsat: bias %+.2f mae %.2f rmse %.2f K, within 1 sigma %.2f, mean sigma %.2f K | "
             "grad %.2f lr %.1e | dates s2 %.0f landsat %.0f modis %.0f, days asked %.0f | "
             "%.2f s/step, gpu peak %.1f GB, skipped %d",
             step, self.current_epoch, get("total"), get("landsat"), get("modis"), get("triplet"), get("cca"),
+            get("dark"), get("wet"), get("dry"),
             get("bias_k"), get("mae_k"), get("rmse_k"), get("within_1_sigma"), get("sigma_k"),
             get("grad_norm"), self.trainer.optimizers[0].param_groups[0]["lr"],
             get("dates_sentinel"), get("dates_landsat"), get("dates_modis"), get("days_asked"),

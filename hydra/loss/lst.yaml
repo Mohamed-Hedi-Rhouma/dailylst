@@ -3,12 +3,15 @@ loss:
   name: 'lst'
   model:
     _target_: dailylst.model.loss.LstLoss
-    stats_dir: ${location.stats_dir}      # landsat and modis loc, scale
+    stats_dir: ${location.stats_dir}      # landsat, modis and weather loc, scale
 
     # weights of the terms, landsat is 1
     modis_weight: 1.0
     triplet_weight: 1.0                   # tamrf
     cca_weight: 0.1                       # tamrf scale for the thermal band
+    dark_weight: 0.2                      # dull days: ground not much warmer than the air
+    wet_weight: 0.2                       # after rain: not warmer than dry ground in the same sun
+    dry_weight: 0.2                       # dry spell: the ground does not cool as it dries
 
     margin_px: 9                          # border left out, 270 m (tamrf: 27 px at 10 m)
     landsat_resolution_m: 90.0            # landsat thermal seen at 90 m with mtf 0.2 (tamrf)
@@ -23,3 +26,11 @@ loss:
     cca_max_loss: 10.0                    # tamrf safeguard
     cca_lpips: true                       # tamrf
     beta: 0.1                             # smooth l1 (tamrf)
+
+    # weather rules
+    dark_sun_wm2: 200.0                   # sunlight at the overpass below this = dull day
+    dark_margin_k: 1.0                    # ground at most this warmer than the air on dull days
+    rain_mm: 5.0                          # a rain day
+    dry_days: 8                           # no rain day in the last 8 days = dry ground
+    dry_tolerance_k: 0.3                  # drop allowed inside a dry spell
+    weather_scale_k: 2.0                  # K, normalizes the weather penalties
