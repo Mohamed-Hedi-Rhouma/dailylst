@@ -21,6 +21,8 @@ The model reads a time window (121 days by default) of all four over a small are
 
 ## Results
 
+### Against hidden Landsat images
+
 ![RMSE on hidden Landsat days against two simple methods](docs/baselines.png)
 
 First results, on 14 areas not used for training (22 windows of 121 days in 2022). Landsat images were hidden from the model and the prediction was compared with them. Over the four tests with some Landsat left, dailylst has 3.2 K RMSE, against 6.1 K for linear interpolation in time. With no Landsat at all it gets 3.0 K.
@@ -28,6 +30,16 @@ First results, on 14 areas not used for training (22 windows of 121 days in 2022
 ![Predicted uncertainty against the real error](docs/calibration.png)
 
 Each pixel comes with an uncertainty σ. Compared with Landsat, σ also includes Landsat's own uncertainty (ST_QA), as in the training loss. Grouped by σ, the real error follows the predicted one: 69% of the errors are within 1 σ, close to the 68% expected for an honest Gaussian uncertainty.
+
+### Against ECOSTRESS
+
+![Pattern error against ECOSTRESS per test site](docs/ecostress_sites.png)
+
+ECOSTRESS (70 m, NASA) is a sensor the model never saw: 301 clear morning passes over 16 test sites. Compared on the pattern of each map (the time of day shifts the level), dailylst has 1.76 K error against 2.19 K for linear interpolation in time (gain 0.43 K, 95% interval 0.35–0.53), lower on 15 of the 16 sites. A real Landsat image taken the same day still agrees better with ECOSTRESS (correlation 0.70 against 0.49).
+
+![Two ECOSTRESS passes: ECOSTRESS, dailylst and linear interpolation](docs/ecostress_examples.png)
+
+*Each map on its own colour scale. dailylst follows the ECOSTRESS pattern, adds field-level detail, and has none of the cloud artifacts of linear interpolation, even 28 days from the closest Landsat image.*
 
 ## Data
 
@@ -37,6 +49,7 @@ Each pixel comes with an uncertainty σ. Compared with Landsat, σ also includes
 | MODIS Terra MOD11A1 v061 | input and daily change target |
 | Sentinel-2 surface reflectance and cloud score | input only, brought to 30 m |
 | ERA5-Land daily and hourly | weather of each day and the 7 days before |
+| ECOSTRESS L2T LSTE V2 | validation only, never used in training |
 
 ## Model
 
@@ -83,9 +96,9 @@ The downloads need an Earth Engine account (`earthengine authenticate`).
 
 The paths are set in the config block at the top of each script, and in `hydra/location/`.
 
-1. **Download:** `download_landsat_lst.py`, `download_modis_lst.py`, `download_weather.py`.
+1. **Download:** `download_landsat_lst.py`, `download_modis_lst.py`, `download_weather.py`, and `download_ecostress.py` for the validation.
 2. **Prepare:** `clean.py` (clean fraction of each date), `stats.py` (normalization stats).
-3. **Look at the data:** `check_lst.py`, `preview.py`, `analyze_data.py`, `analyze_modis_footprint.py`, `check_dataset.py`.
+3. **Look at the data:** `check_lst.py`, `preview.py`, `preview_ecostress.py`, `analyze_data.py`, `analyze_modis_footprint.py`, `check_dataset.py`.
 4. **Check the training:**
    ```bash
    python src/dailylst/check_training.py
