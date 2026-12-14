@@ -86,7 +86,9 @@ class LstLoss(nn.Module):
         rain_mm: float = 5.0,                    # a rain day
         dry_days: int = 8,                       # no rain day in the last dry_days days = dry ground
         dry_tolerance_k: float = 0.3,            # drop allowed inside a dry spell
-        weather_scale_k: float = 2.0,            # K, normalizes the weather penalties
+        weather_scale_k: float = 2.0,            # K, normalizes the weather penalties; squared below it, straight above
+        weather_start_epoch: int = 5,            # weather rules off before this epoch
+        weather_ramp_epochs: int = 5,            # then their weights grow to full over these epochs
         margin_px: int = 9,                      # border left out, 270 m (tamrf: 27 px at 10 m)
         landsat_resolution_m: float = 90.0,      # landsat thermal band seen at 90 m with mtf 0.2 (tamrf)
         landsat_mtf: float = 0.2,
@@ -117,6 +119,8 @@ class LstLoss(nn.Module):
         self.dark_sun, self.dark_margin = dark_sun_wm2, dark_margin_k
         self.rain_mm, self.dry_days, self.dry_tolerance = rain_mm, dry_days, dry_tolerance_k
         self.weather_scale = weather_scale_k
+        self.weather_start, self.weather_ramp = weather_start_epoch, weather_ramp_epochs
+        self.epoch = 0                                                                  # set by the lightning module
         self.margin = margin_px
         self.landsat_sigma = mtf_sigma_px(landsat_resolution_m, landsat_mtf)            # 1.7 px
         self.landsat_half = math.ceil(landsat_resolution_m / PIXEL_M)                   # 3 px (tamrf)
@@ -254,6 +258,16 @@ class LstLoss(nn.Module):
             return pred.lst.sum() * 0
         return loss
 
+    @staticmethod
+    def capped(x: torch.Tensor) -> torch.Tensor:
+        """x ** 2 up to 1, then a straight line: a big miss cannot give a huge push."""
+        x = F.relu(x)
+        return torch.where(x <= 1, x ** 2, 2 * x - 1)
+
+    def weather_factor(self) -> float:
+        """0 before weather_start_epoch, then grows to 1 over weather_ramp_epochs."""
+        return min(1.0, max(0.0, (self.epoch - self.weather_start + 1) / max(1, self.weather_ramp)))
+
     # -------------------------------------------------------------------------
     # Weather rules: on dT = patch mean of the prediction - air temperature, one value per day
     # -------------------------------------------------------------------------
@@ -277,7 +291,7 @@ class LstLoss(nn.Module):
 
         # dull days: the ground is not much warmer than the air
         dark_days = valid & (sun < self.dark_sun)
-        dark = (F.relu(dt[dark_days] - self.dark_margin / self.weather_scale) ** 2).mean() if dark_days.any() else zero
+        dark = self.capped(dt[dark_days] - self.dark_margin / self.weather_scale).mean() if dark_days.any() else zero
 
         # wet surface and dry-down, against the dry ground of the same window at the same sun
         wet_losses, dry_losses = [], []
@@ -289,12 +303,12 @@ class LstLoss(nn.Module):
                 coef = torch.linalg.lstsq(x, dt[b][dry[b]].detach()[:, None]).solution[:, 0]
             residual = dt[b] - (coef[0] + coef[1] * sun[b] / 100)                     # above 0 = warmer than dry ground
             if wet[b].any():
-                wet_losses.append((F.relu(residual[wet[b]]) ** 2).mean())
+                wet_losses.append(self.capped(residual[wet[b]]).mean())
             pair = (spell[b][:, None] == spell[b][None, :]) & (day[b][:, None] < day[b][None, :])
             pair &= sunny[b][:, None] & sunny[b][None, :]
             if pair.any():
                 drop = residual[:, None] - residual[None, :]                          # earlier minus later
-                dry_losses.append((F.relu(drop[pair] - self.dry_tolerance / self.weather_scale) ** 2).mean())
+                dry_losses.append(self.capped(drop[pair] - self.dry_tolerance / self.weather_scale).mean())
         wet_loss = torch.stack(wet_losses).mean() if wet_losses else zero
         dry_loss = torch.stack(dry_losses).mean() if dry_losses else zero
         return dark, wet_loss, dry_loss
@@ -313,7 +327,10 @@ class LstLoss(nn.Module):
         dark, wet, dry = self.weather_loss(pred, batch, q)
         w_modis, w_triplet, w_cca = self.weights
         w_dark, w_wet, w_dry = self.weather_weights
-        total = (landsat + w_modis * modis + w_triplet * triplet + w_cca * cca
-                 + w_dark * dark + w_wet * wet + w_dry * dry)
+        total = landsat + w_modis * modis + w_triplet * triplet + w_cca * cca
+        factor = self.weather_factor()
+        if factor > 0:                                                           # off: kept out of the total, only logged
+            total = total + factor * (w_dark * dark + w_wet * wet + w_dry * dry)
         return LossValues(total=total, landsat=landsat, modis=modis, triplet=triplet, cca=cca,
-                          dark=dark, wet=wet, dry=dry)
+                          dark=dark.detach() if factor == 0 else dark, wet=wet.detach() if factor == 0 else wet,
+                          dry=dry.detach() if factor == 0 else dry)

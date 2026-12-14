@@ -33,4 +33,6 @@ loss:
     rain_mm: 5.0                          # a rain day
     dry_days: 8                           # no rain day in the last 8 days = dry ground
     dry_tolerance_k: 0.3                  # drop allowed inside a dry spell
-    weather_scale_k: 2.0                  # K, normalizes the weather penalties
+    weather_scale_k: 2.0                  # K, normalizes the weather penalties; squared below it, straight above
+    weather_start_epoch: 5                # weather rules off before this epoch
+    weather_ramp_epochs: 5                # then their weights grow to full over these epochs

@@ -73,6 +73,7 @@ class LstModule(pl.LightningModule):
 
     def training_step(self, batch: Batch, _batch_idx: int):
         """Prediction, losses, logs; None (no update) if the loss is not finite."""
+        self.loss.epoch = self.current_epoch                         # weather rules start after a few epochs
         pred = self.network(batch)
         values = self.loss(pred, batch)
         if not torch.isfinite(values.total):
@@ -164,6 +165,7 @@ class LstModule(pl.LightningModule):
 
     def evaluate(self, batch: Batch, stage: str) -> None:
         """Losses and landsat errors of one batch."""
+        self.loss.epoch = self.current_epoch
         pred = self.network(batch)
         size = batch.s2.shape[0]
         self.log_terms(self.loss(pred, batch), stage, size)
